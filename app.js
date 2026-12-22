@@ -86,7 +86,7 @@ function modal(baslik, govde) {
   m.hidden = false;
   m.onclick = (e) => { if (e.target === m) modalKapat(); };
 }
-function modalKapat() { $('#modal').hidden = true; $('#modal').innerHTML = ''; }
+function modalKapat() { qrDurdur(); $('#modal').hidden = true; $('#modal').innerHTML = ''; }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') modalKapat(); });
 
 // ------------------------------------------------------------------ açılış ve giriş
@@ -99,7 +99,7 @@ async function basla() {
   }
   if (!D.token) return girisEkrani();
   const ok = await dene(yukle);
-  if (ok) git(D.sekme);
+  if (ok && !hashIsle()) git(D.sekme);
 }
 
 async function yukle() {
@@ -147,7 +147,7 @@ async function girisYap(e) {
     D.token = j.token;
     localStorage.setItem('depo_token', j.token);
     await yukle();
-    git('malzemeler');
+    if (!hashIsle()) git('malzemeler');
   } catch (err) {
     bildir(err.message, true);
     btn.disabled = false;
@@ -167,7 +167,7 @@ function git(sekme) {
   document.querySelectorAll('#alt button').forEach((b) => b.classList.toggle('aktif', b.dataset.sekme === sekme));
   window.scrollTo(0, 0);
   ({ malzemeler: malzemelerEkrani, konumlar: konumlarEkrani, odunc: oduncEkrani, sepet: sepetEkrani,
-    menu: menuEkrani, kullanicilar: kullanicilarEkrani, takimlar: takimlarEkrani }[sekme] || malzemelerEkrani)();
+    menu: menuEkrani, kullanicilar: kullanicilarEkrani, takimlar: takimlarEkrani, etiket: etiketEkrani }[sekme] || malzemelerEkrani)();
 }
 
 // ------------------------------------------------------------------ malzemeler
@@ -191,6 +191,7 @@ function malzemelerEkrani() {
     <div class="arac">
       <div class="satir">
         <input id="ara" class="esnek" type="search" placeholder="Ara: ad, kod, not, proje…" value="${esc(f.q)}">
+        <button class="btn ikincil" onclick="qrOkut()" title="QR etiket okut" aria-label="QR etiket okut">📷</button>
         ${yetki().ogretmen ? '<button class="btn" onclick="malzemeFormu()">+ Yeni</button>' : ''}
       </div>
       <div class="filtreler">
@@ -285,6 +286,7 @@ function malzemeDetay(kod) {
           <input type="file" accept="image/*" capture="environment" hidden onchange="fotoSec(this,'${esc(m.kod)}')">
         </label>
         <button class="btn ikincil" onclick="gecmisGoster('${esc(m.kod)}')">🕘 Geçmiş</button>
+        <button class="btn ikincil" onclick="modalKapat();etiketAc('malzeme',['${esc(m.kod)}'])">🏷️ Etiket</button>
       </div>
       <label>Stok girişi / çıkışı (ör. 10 ya da -3)</label>
       <div class="satir">
@@ -576,7 +578,8 @@ function konumlarEkrani() {
           <code>${esc(k.tam)}</code> · <span class="soluk">${sayac[k.tam] || 0} malzeme</span></div>
         <button class="btn ikincil kucuk" onclick="konumMalzemeleri('${esc(k.tam)}')">Malzemeler</button>
         ${y.ogretmen ? `<button class="btn ikincil kucuk" onclick="konumFormu('','${esc(k.tam)}')">+ Alt</button>
-          <button class="btn ikincil kucuk" onclick="konumFormu('${esc(k.id)}')">✏️</button>` : ''}
+          <button class="btn ikincil kucuk" onclick="konumFormu('${esc(k.id)}')">✏️</button>
+          <button class="btn ikincil kucuk" title="Bu konum ve altındakilerin etiketleri" onclick="etiketAc('konum',D.bas.konumlar.filter(x=>x.tam==='${esc(k.tam)}'||String(x.tam).startsWith('${esc(k.tam)}-')).map(x=>x.id))">🏷️</button>` : ''}
       </div>${ciz(k.tam)}</li>`).join('')}</ul>`;
   };
   $('#icerik').innerHTML = `<div class="satir"><h2 class="esnek">Konumlar</h2>
@@ -643,6 +646,10 @@ function menuEkrani() {
     <div class="kart"><b>${esc(k.ad || k.kadi)}</b> <span class="etiket">${esc(k.rol)}</span>
       ${k.rol === 'Öğrenci' ? `<div class="soluk">${esc(k.seviye)}. seviye: ${esc(seviyeAciklama[k.seviye] || '')}</div>` : ''}
       <div class="soluk">Kullanıcı adı: ${esc(k.kadi)}${k.sinif ? ' · ' + esc(k.sinif) : ''}</div></div>
+    ${y.ogretmen ? `<div class="kart"><h3 style="margin-top:0">Etiketler</h3>
+      <div class="satir"><button class="btn" onclick="etiketAc('konum')">🏷️ Konum etiketleri</button>
+      <button class="btn" onclick="etiketAc('malzeme')">🏷️ Malzeme etiketleri</button></div>
+      <p class="soluk">QR'lı etiketleri A4 etiket kağıdına ya da düz kağıda yazdırın.</p></div>` : ''}
     ${y.yonetici ? `<div class="kart"><h3 style="margin-top:0">Yönetim</h3>
       <div class="satir"><button class="btn" onclick="git('kullanicilar')">👥 Kullanıcılar</button>
       <button class="btn" onclick="git('takimlar')">🏁 Takımlar</button></div>
@@ -774,6 +781,214 @@ async function takimKaydet(e) {
   bildir('Takım kaydedildi');
   await dene(yukle);
   takimlarEkrani();
+}
+
+// ------------------------------------------------------------------ QR: bağlantılar, okutma, etiket yazdırma
+// Etiketteki QR, sitenin adresine "#m=KOD" (malzeme) veya "#k=ID" (konum) ekler. Konum ID'si kısa kod
+// değişse de aynı kalır; böylece raf yeniden adlandırılsa bile basılı etiket çalışmaya devam eder.
+const qrAdres = (tur, deger) => location.origin + location.pathname + '#' + tur + '=' + encodeURIComponent(deger);
+
+function hashIsle() {
+  if (!D.bas) return false;
+  const h = new URLSearchParams(location.hash.slice(1));
+  const m = h.get('m'), k = h.get('k');
+  if (!m && !k) return false;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (m) {
+    git('malzemeler');
+    if (malzeme(m)) malzemeDetay(m); else bildir('Malzeme bulunamadı: ' + m, true);
+  } else {
+    const kn = D.bas.konumlar.find((x) => x.id === k || x.tam === k);
+    if (kn) { konumMalzemeleri(kn.tam); bildir('📍 ' + kn.tam + (kn.ad ? ' — ' + kn.ad : '')); } else bildir('Konum bulunamadı: ' + k, true);
+  }
+  return true;
+}
+window.addEventListener('hashchange', hashIsle);
+
+let tarayici = null;
+async function qrOkut() {
+  const desteklenmiyor = () => modal('QR okut', `
+    <p>Bu tarayıcı uygulamanın içinden QR okumayı desteklemiyor (ör. iPhone / Safari).</p>
+    <p><b>Telefonun kendi kamera uygulamasını</b> etikete tutun ve çıkan bağlantıya dokunun: uygulama ilgili malzemeyi
+    veya konumu açar.</p>`);
+  if (!('BarcodeDetector' in window)) return desteklenmiyor();
+  try {
+    const f = await BarcodeDetector.getSupportedFormats();
+    if (f && f.length && !f.includes('qr_code')) return desteklenmiyor();
+  } catch (e) { /* bilinmiyor, denemeye devam */ }
+  modal('QR okut', `<video id="qrVideo" playsinline muted style="width:100%;border-radius:10px;background:#000;max-height:60vh"></video>
+    <p class="soluk">Etiketi kameraya tutun.</p>`);
+  let akis;
+  try {
+    akis = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+  } catch (e) {
+    modalKapat();
+    return bildir('Kamera açılamadı: ' + e.message, true);
+  }
+  const video = $('#qrVideo');
+  if (!video) { akis.getTracks().forEach((t) => t.stop()); return; }
+  tarayici = { akis };
+  video.srcObject = akis;
+  await video.play().catch(() => {});
+  const dedektor = new BarcodeDetector({ formats: ['qr_code'] });
+  const dongu = async () => {
+    if (!tarayici) return;
+    try {
+      const s = await dedektor.detect(video);
+      if (s.length) { const deger = s[0].rawValue; modalKapat(); return qrSonuc(deger); }
+    } catch (e) { /* kare hazır değil */ }
+    setTimeout(dongu, 250);
+  };
+  dongu();
+}
+
+function qrDurdur() {
+  if (!tarayici) return;
+  tarayici.akis.getTracks().forEach((t) => t.stop());
+  tarayici = null;
+}
+
+function qrSonuc(deger) {
+  const i = String(deger).indexOf('#');
+  if (i >= 0 && /(^|&)(m|k)=/.test(deger.slice(i + 1))) { location.hash = deger.slice(i + 1); return; }
+  if (malzeme(deger)) { git('malzemeler'); return malzemeDetay(deger); }
+  bildir('Bu QR depo etiketine ait değil: ' + String(deger).slice(0, 60), true);
+}
+
+const ETIKET_SABLON = {
+  l7160: { ad: "21'li A4 etiket (63,5 × 38,1 mm)", s: 3, r: 7, w: 63.5, h: 38.1, ust: 15.15, sol: 7.2, ya: 2.5 },
+  l7651: { ad: "65'li A4 etiket (38,1 × 21,2 mm) — küçük kutular", s: 5, r: 13, w: 38.1, h: 21.2, ust: 10.7, sol: 4.7, ya: 2.5 },
+  l7165: { ad: "8'li A4 etiket (99,1 × 67,7 mm) — dolap kapakları", s: 2, r: 4, w: 99.1, h: 67.7, ust: 13, sol: 4.65, ya: 2.5 },
+  duz: { ad: 'Düz A4 kağıt, makasla kesilecek (50 × 30 mm, 36 adet)', s: 4, r: 9, w: 50, h: 30, ust: 13.5, sol: 5, ya: 0, cizgi: true },
+};
+
+function etiketAc(tur, secili) {
+  D.etiket = Object.assign(D.etiket || { sablon: localStorage.getItem('depo_sablon') || 'l7160', atla: 0, q: '', konum: '', kat: '' },
+    { tur, secili: new Set(secili || []) });
+  git('etiket');
+}
+
+function etiketEkrani() {
+  if (!D.etiket) D.etiket = { tur: 'konum', sablon: localStorage.getItem('depo_sablon') || 'l7160', atla: 0, secili: new Set(), q: '', konum: '', kat: '' };
+  const e = D.etiket;
+  $('#icerik').innerHTML = `<div class="satir"><h2 class="esnek">QR etiketleri</h2><button class="btn ikincil kucuk" onclick="git('menu')">← Menü</button></div>
+    <div class="kart">
+      <div class="sekmeler">
+        <button class="${e.tur === 'konum' ? 'aktif' : ''}" onclick="D.etiket.tur='konum';D.etiket.secili=new Set();etiketEkrani()">Konum etiketleri</button>
+        <button class="${e.tur === 'malzeme' ? 'aktif' : ''}" onclick="D.etiket.tur='malzeme';D.etiket.secili=new Set();etiketEkrani()">Malzeme etiketleri</button>
+      </div>
+      <label>Etiket kağıdı</label>
+      <select onchange="D.etiket.sablon=this.value;localStorage.setItem('depo_sablon',this.value)">
+        ${Object.keys(ETIKET_SABLON).map((k) => `<option value="${k}"${k === e.sablon ? ' selected' : ''}>${esc(ETIKET_SABLON[k].ad)}</option>`).join('')}</select>
+      <label>Yarısı kullanılmış kağıt için baştan atlanacak etiket sayısı</label>
+      <input type="number" min="0" value="${esc(e.atla)}" onchange="D.etiket.atla=Math.max(0,parseInt(this.value,10)||0)" style="width:120px">
+      <p class="soluk">QR'ı telefonun kamerasıyla ya da uygulamadaki 📷 düğmesiyle okutunca ilgili ${e.tur === 'konum' ? 'konumun içindekiler' : 'malzemenin kartı'} açılır.</p>
+    </div>
+    ${e.tur === 'konum' ? `
+      <div class="satir" style="margin-bottom:8px"><b class="esnek">Konumlar</b>
+        <button class="btn ikincil kucuk" onclick="D.bas.konumlar.forEach(k=>D.etiket.secili.add(k.id));etiketListeCiz()">Tümü</button>
+        <button class="btn ikincil kucuk" onclick="D.etiket.secili.clear();etiketListeCiz()">Hiçbiri</button></div>` : `
+      <div class="arac">
+        <input type="search" placeholder="Ara: ad, kod" value="${esc(e.q)}" oninput="D.etiket.q=this.value;etiketListeCiz()">
+        <div class="filtreler" style="grid-template-columns:1fr 1fr">
+          <select onchange="D.etiket.konum=this.value;etiketListeCiz()">${secenekler(konumSecenekleri(), e.konum, 'Tüm konumlar')}</select>
+          <select onchange="D.etiket.kat=this.value;etiketListeCiz()">${secenekler(D.bas.kategoriler.map((k) => ({ v: k.deger, t: k.ad })), e.kat, 'Tüm kategoriler')}</select>
+        </div>
+        <div class="satir"><span class="esnek"></span>
+          <button class="btn ikincil kucuk" onclick="etiketGorunenler().forEach(m=>D.etiket.secili.add(m.kod));etiketListeCiz()">Görünenlerin tümü</button>
+          <button class="btn ikincil kucuk" onclick="D.etiket.secili.clear();etiketListeCiz()">Hiçbiri</button></div>
+      </div>`}
+    <div id="etiketListe" class="kart" style="max-height:50vh;overflow:auto"></div>
+    <button id="etiketBtn" class="btn yesil tam" onclick="etiketYazdir()"></button>`;
+  etiketListeCiz();
+}
+
+function etiketGorunenler() {
+  const e = D.etiket;
+  const kel = norm(e.q).split(/\s+/).filter(Boolean);
+  return D.malzemeler.filter((m) => (!e.kat || m.ana === e.kat) &&
+    (!e.konum || m.konum === e.konum || String(m.konum).startsWith(e.konum + '-')) &&
+    (!kel.length || kel.every((k) => norm(m.ad + ' ' + m.kod).includes(k))))
+    .sort((a, b) => String(a.konum).localeCompare(String(b.konum), 'tr') || String(a.ad).localeCompare(String(b.ad), 'tr'));
+}
+
+function etiketListeCiz() {
+  const e = D.etiket;
+  const el = $('#etiketListe');
+  if (!el) return;
+  const kutu = (deger, icerik, girinti) => `<label class="kutu" style="padding:4px 0 4px ${girinti || 0}px">
+    <input type="checkbox" ${e.secili.has(deger) ? 'checked' : ''} onchange="this.checked?D.etiket.secili.add('${esc(deger)}'):D.etiket.secili.delete('${esc(deger)}');etiketSayac()">
+    <span>${icerik}</span></label>`;
+  if (e.tur === 'konum') {
+    const sirali = D.bas.konumlar.slice().sort((a, b) => String(a.tam).localeCompare(String(b.tam), 'tr'));
+    el.innerHTML = sirali.map((k) => kutu(k.id, `<b>${esc(k.tam)}</b> <span class="soluk">${esc(k.ad || k.tur)}</span>`,
+      (String(k.tam).split('-').length - 1) * 16)).join('') || '<p class="soluk">Konum yok.</p>';
+  } else {
+    const g = etiketGorunenler();
+    el.innerHTML = g.slice(0, 400).map((m) => kutu(m.kod, `${esc(m.ad)} <span class="soluk">${esc(m.kod)} · ${esc(m.konum)}</span>`)).join('') +
+      (g.length > 400 ? `<p class="soluk">İlk 400 gösteriliyor; aramayı daraltın.</p>` : '') + (g.length ? '' : '<p class="soluk">Malzeme yok.</p>');
+  }
+  etiketSayac();
+}
+
+function etiketSayac() {
+  const n = D.etiket.secili.size;
+  const b = $('#etiketBtn');
+  if (!b) return;
+  b.disabled = !n;
+  b.textContent = n ? `🖨️ ${n} etiketi yazdır` : 'Etiket seçin';
+}
+
+function etiketIcerik(e, s) {
+  const olcek = s.h / 38.1;
+  const qrMm = Math.min(s.h - 3, s.w * 0.52);
+  const yazi = (pt) => (pt * Math.max(0.62, Math.min(olcek, 1.6))).toFixed(1) + 'pt';
+  let qr, ust, alt = '', ek = '';
+  if (D.etiket.tur === 'konum') {
+    const k = D.bas.konumlar.find((x) => x.id === e);
+    if (!k) return '';
+    qr = qrAdres('k', k.id);
+    ust = k.tam;
+    alt = k.ad || k.tur;
+    ek = 'TEKNOBIL Depo · konum';
+  } else {
+    const m = malzeme(e);
+    if (!m) return '';
+    qr = qrAdres('m', m.kod);
+    ust = m.ad;
+    alt = m.kod;
+    ek = '📍 ' + (m.konum || '');
+  }
+  const kucuk = s.h < 25;
+  return `<div style="width:${qrMm}mm;height:${qrMm}mm;flex:none">${QR.svg(qr, { kenar: 1 })}</div>
+    <div style="min-width:0;line-height:1.15">
+      <div style="font-weight:700;font-size:${yazi(D.etiket.tur === 'konum' ? (String(ust).length > 10 ? 10 : 13) : 9)};overflow:hidden;display:-webkit-box;-webkit-line-clamp:${kucuk ? 2 : 3};-webkit-box-orient:vertical;word-break:break-word">${esc(ust)}</div>
+      <div style="font-size:${yazi(7.5)};margin-top:1mm;word-break:break-all">${esc(alt)}</div>
+      ${kucuk ? '' : `<div style="font-size:${yazi(6.5)};margin-top:1mm;color:#555">${esc(ek)}</div>`}
+    </div>`;
+}
+
+function etiketYazdir() {
+  const e = D.etiket;
+  const s = ETIKET_SABLON[e.sablon];
+  const sira = e.tur === 'konum'
+    ? D.bas.konumlar.filter((k) => e.secili.has(k.id)).sort((a, b) => String(a.tam).localeCompare(String(b.tam), 'tr')).map((k) => k.id)
+    : D.malzemeler.filter((m) => e.secili.has(m.kod)).sort((a, b) => String(a.konum).localeCompare(String(b.konum), 'tr') ||
+      String(a.ad).localeCompare(String(b.ad), 'tr')).map((m) => m.kod);
+  const sayfada = s.s * s.r;
+  const hucreler = new Array(e.atla % sayfada).fill(null).concat(sira);
+  let html = '';
+  for (let p = 0; p < hucreler.length; p += sayfada) {
+    html += '<div class="sayfa">' + hucreler.slice(p, p + sayfada).map((x, i) => {
+      if (x === null) return '';
+      const sut = i % s.s, sat = Math.floor(i / s.s);
+      return `<div class="etiket-k${s.cizgi ? ' cizgili' : ''}" style="left:${s.sol + sut * (s.w + s.ya)}mm;top:${s.ust + sat * s.h}mm;width:${s.w}mm;height:${s.h}mm">${etiketIcerik(x, s)}</div>`;
+    }).join('') + '</div>';
+  }
+  let y = $('#yazdir');
+  if (!y) { y = document.createElement('div'); y.id = 'yazdir'; document.body.appendChild(y); }
+  y.innerHTML = html;
+  setTimeout(() => window.print(), 100);
 }
 
 basla();
