@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2B3990">
+  <title>TEKNOBIL Depo</title>
+  <link rel="icon" href="logo.png">
+  <link rel="apple-touch-icon" href="logo.png">
+  <link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+  <header id="ust">
+    <img src="logo.png" alt="" class="logo">
+    <div class="baslik">
+      <strong>TEKNOBIL Depo</strong>
+      <span id="kimlik"></span>
+    </div>
+    <div id="yukleniyor" hidden>Yükleniyor…</div>
+  </header>
+
+  <main id="icerik"></main>
+
+  <nav id="alt" hidden>
+    <button data-sekme="malzemeler"><span class="ik">📦</span>Malzemeler</button>
+    <button data-sekme="konumlar"><span class="ik">🗄️</span>Konumlar</button>
+    <button data-sekme="odunc"><span class="ik">🔁</span>Ödünç<b id="rozetOdunc" class="rozet" hidden></b></button>
+    <button data-sekme="sepet"><span class="ik">🧺</span>Sepet<b id="rozetSepet" class="rozet" hidden></b></button>
+    <button data-sekme="menu"><span class="ik">☰</span>Menü</button>
+  </nav>
+
+  <div id="modal" hidden></div>
+  <div id="bildirim" hidden></div>
+
+  <!-- Dosyalar değişince ?v= numarasını artırın (tarayıcı önbelleği eski sürümü göstermesin) -->
+  <script src="config.js?v=1"></script>
+  <script src="app.js?v=1"></script>
+</body>
+</html>
