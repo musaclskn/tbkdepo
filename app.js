@@ -348,6 +348,7 @@ function malzemeDetay(kod) {
       ${m.proje ? `<tr><td>Proje</td><td>${esc(m.proje)}</td></tr>` : ''}
       ${m.not ? `<tr><td>Not</td><td>${esc(m.not)}</td></tr>` : ''}
     </table>
+    ${kimdeHtml(m)}
     ${alinabilir ? `
       <h3>${y.onaysiz ? 'Almak için sepete ekle' : 'Ödünç istemek için sepete ekle'}</h3>
       <div class="satir">
@@ -498,6 +499,7 @@ async function malzemeKaydet(e, kod) {
     // Sunucu kaydedilen satırı döndürür: tüm listeyi yeniden çekmeye gerek yok
     const eski = malzeme(j.kod);
     j.malzeme.oduncte = eski ? eski.oduncte : 0;
+    j.malzeme.kimde = eski ? eski.kimde : [];
     if (eski) Object.assign(eski, j.malzeme); else D.malzemeler.push(j.malzeme);
     onbellekKaydet();
   } else {
@@ -556,7 +558,12 @@ function aliciCiz() {
           <input id="aliciAra" class="esnek" type="search" placeholder="ya da öğrenci adı / sınıf yazın…" autocomplete="off"></div>
           <div id="aliciSonuc"></div>`;
     const ara = $('#aliciAra');
-    if (ara) ara.oninput = () => aliciAra(ara.value);
+    if (ara) {
+      ara.oninput = () => aliciAra(ara.value);
+      // Enter: tek sonuç varsa onu seç
+      ara.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); const b = document.querySelectorAll('#aliciSonuc .kisi-sec'); if (b.length === 1) b[0].click(); } };
+    }
+    if (!D.bas.kisiler) $('#aliciSonuc').innerHTML = '<p class="soluk">Kişi listesi yükleniyor…</p>';
   }
   const adina = !!kisi;
   $('#sAciklama').textContent = (adina
@@ -572,12 +579,28 @@ function aliciAra(q) {
   const kel = norm(q).split(/\s+/).filter(Boolean);
   if (!el) return;
   if (!kel.length) { el.innerHTML = ''; return; }
+  if (!D.bas.kisiler) { el.innerHTML = '<p class="soluk">Kişi listesi yükleniyor…</p>'; return; }
   const ben = D.bas.kullanici.kadi;
   const s = (D.bas.kisiler || []).filter((u) => u.kadi !== ben && kel.every((k) => norm([u.ad, u.kadi, u.sinif].join(' ')).includes(k)))
     .sort((a, b) => String(a.ad).localeCompare(String(b.ad), 'tr')).slice(0, 8);
   el.innerHTML = s.length ? s.map((u) => `<button class="kisi-sec" onclick="D.alici='${esc(u.kadi)}';aliciCiz()">
       <b>${esc(u.ad || u.kadi)}</b> <span class="soluk">${esc(u.kadi)}${u.sinif ? ' · ' + esc(u.sinif) : ''}${u.rol !== 'Öğrenci' ? ' · ' + esc(u.rol) : ''}</span></button>`).join('')
     : '<p class="soluk">Kimse bulunamadı.</p>';
+}
+
+/** Malzeme penceresi: şu an kimde, kaç adet, ne zaman verildi, ne zaman dönecek. */
+function kimdeHtml(m) {
+  const l = m.kimde || [];
+  if (!l.length) return m.oduncte ? `<p class="soluk">${esc(m.oduncte)} ${esc(m.birim)} ödünçte (ayrıntı yükleniyor…)</p>` : '';
+  const bugun = new Date(); bugun.setHours(0, 0, 0, 0);
+  return `<h3>Ödünçte olanlar</h3>
+    <table class="bilgi kimde">${l.map((x) => {
+      const son = x.sonIade ? new Date(x.sonIade) : null;
+      const gec = son && !isNaN(son) && son < bugun;
+      return `<tr><td><b>${esc(x.adet)}</b> ${esc(m.birim || '')}</td>
+        <td><b>${esc(x.alanAd || x.alan)}</b>${x.sinif ? ` <span class="soluk">${esc(x.sinif)}</span>` : ''}${x.takim ? ` <span class="soluk">· ${esc(x.takim)}</span>` : ''}
+        <br><span class="soluk">Verildi: ${tarih(x.verilis, true)}${son ? ` · İade: ` : ''}</span>${son ? `<span class="${gec ? 'etiket kirmizi' : 'soluk'}">${tarih(x.sonIade)}${gec ? ' gecikti' : ''}</span>` : ''}</td></tr>`;
+    }).join('')}</table>`;
 }
 
 /** Malzeme kartından: sepete ekleyip kişi seçimine geç. */
@@ -589,6 +612,12 @@ function oduncVerHizli(kod) {
 }
 
 async function talepGonder(btn) {
+  // Ad yazılıp listeden seçilmediyse kayıt yanlışlıkla veren kişinin üstüne düşmesin
+  if (!D.alici && $('#aliciAra') && $('#aliciAra').value.trim()) {
+    bildir('Alan kişiyi listeden seçin (adın üstüne dokunun)', true);
+    $('#aliciAra').focus();
+    return;
+  }
   btn.disabled = true;
   const alici = D.alici || '';
   const kapsam = alici ? 'aktif' : 'benim';
