@@ -11,7 +11,11 @@ const D = {
   filtre: { q: '', kat: '', konum: '', tur: '', gizliHurda: true },
   limit: 60,
   oduncSekme: 'benim',
+  oduncOnbellek: {},    // kapsam → son çekilen ödünç listesi (sekme açılınca hemen gösterilir)
   yonetim: null,        // { kullanicilar, takimlar }
+  gorunum: localStorage.getItem('depo_gorunum') || 'liste',   // 'liste' | 'foto'
+  dp: { yol: '', kutu: '' },   // dolap paneli: açık konum, seçili kutu/raf
+  dpLimit: 60,
 };
 
 const $ = (s, k) => (k || document).querySelector(s);
@@ -39,8 +43,12 @@ function bildir(mesaj, hata) {
   bildir.z = setTimeout(() => { b.hidden = true; }, hata ? 5000 : 2800);
 }
 
+// Drive küçük resim adresindeki boyutu değiştir (listede büyük fotoğraf indirmemek için)
+const fotoUrl = (u, w) => (u ? String(u).replace(/([?&]sz=)w\d+/, '$1w' + w) : '');
+
 let bekleyenIstek = 0;
-async function api(islem, veri) {
+/** tazele=true: yazma işleminin yanıtına güncel veri de eklenir (ayrı bir yükleme isteği gerekmez). */
+async function api(islem, veri, tazele) {
   if (!window.DEPO_API) throw new Error('config.js içinde DEPO_API adresi tanımlı değil');
   bekleyenIstek++;
   $('#yukleniyor').hidden = false;
@@ -48,13 +56,14 @@ async function api(islem, veri) {
     const yanit = await fetch(window.DEPO_API, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // ön kontrol (CORS preflight) olmasın diye
-      body: JSON.stringify({ islem, token: D.token, veri: veri || {} }),
+      body: JSON.stringify({ islem, token: D.token, veri: veri || {}, tazele: !!tazele }),
     });
     const j = await yanit.json();
     if (!j.ok) {
       if (j.oturumBitti) { cikis(true); }
       throw new Error(j.hata || 'Bilinmeyen hata');
     }
+    if (j.tazele) veriUygula(j.tazele);
     return j;
   } finally {
     bekleyenIstek--;
@@ -98,24 +107,63 @@ async function basla() {
     return;
   }
   if (!D.token) return girisEkrani();
+  // Son veriyi cihazdan hemen göster, güncelini arka planda çek
+  let onbellek = null;
+  try { onbellek = JSON.parse(localStorage.getItem('depo_onbellek') || 'null'); } catch (e) { /* bozuksa yok say */ }
+  if (onbellek && onbellek.bas && onbellek.malzemeler) {
+    veriUygula(Object.assign({}, onbellek.bas, { malzemeler: onbellek.malzemeler }), true);
+    if (!hashIsle()) git(D.sekme);
+    if (await dene(yukle)) ekraniTazele();
+    return;
+  }
   const ok = await dene(yukle);
   if (ok && !hashIsle()) git(D.sekme);
 }
 
 async function yukle() {
-  const [b, m] = await Promise.all([api('baslangic'), api('malzemeler')]);
-  D.bas = b;
-  D.malzemeler = m.malzemeler;
-  const k = b.kullanici;
+  let h;
+  try {
+    h = await api('hepsi');
+  } catch (e) {
+    if (!/Bilinmeyen işlem/.test(e.message)) throw e;
+    const [b, m] = await Promise.all([api('baslangic'), api('malzemeler')]); // eski API sürümü
+    h = Object.assign({}, b, { malzemeler: m.malzemeler });
+  }
+  veriUygula(h);
+  return true;
+}
+
+/** Sunucudan gelen toplu veriyi uygular; kaydetme=true değilse cihaza da yazar. */
+function veriUygula(h, kaydetme) {
+  if (!h || !h.kullanici || !Array.isArray(h.konumlar) || !Array.isArray(h.malzemeler)) throw new Error('Sunucudan eksik veri geldi');
+  const bas = Object.assign({}, h);
+  ['malzemeler', 'ok', 'tazele', 'oduncler'].forEach((x) => delete bas[x]);
+  D.bas = bas;
+  D.malzemeler = h.malzemeler || [];
+  const k = bas.kullanici;
   $('#kimlik').textContent = `${k.ad || k.kadi} · ${k.rol}${k.rol === 'Öğrenci' && k.seviye ? ' · ' + k.seviye + '. seviye' : ''}`;
   $('#alt').hidden = false;
   const r = $('#rozetOdunc');
-  r.hidden = !b.bekleyenTalep;
-  r.textContent = b.bekleyenTalep;
+  r.hidden = !bas.bekleyenTalep;
+  r.textContent = bas.bekleyenTalep;
   // sepette artık olmayan malzemeleri ayıkla
   D.sepet = D.sepet.filter((x) => malzeme(x.kod));
   sepetKaydet();
-  return true;
+  if (!kaydetme) onbellekKaydet();
+}
+
+function onbellekKaydet() {
+  try {
+    localStorage.setItem('depo_onbellek', JSON.stringify({ bas: D.bas, malzemeler: D.malzemeler, zaman: Date.now() }));
+  } catch (e) { /* yer yoksa önbelleksiz devam */ }
+}
+
+/** Veri değişince açık ekranı (form içermeyenleri) yeniden çiz. */
+function ekraniTazele() {
+  if (!D.bas) return;
+  if (D.sekme === 'malzemeler' && $('#liste')) listeCiz();
+  else if (D.sekme === 'dolaplar') dolapEkrani();
+  else if (D.sekme === 'konumlar') konumlarEkrani();
 }
 
 function girisEkrani(mesaj) {
@@ -157,17 +205,19 @@ async function girisYap(e) {
 function cikis(sessiz) {
   D.token = '';
   D.bas = null;
+  D.oduncOnbellek = {};
   localStorage.removeItem('depo_token');
+  localStorage.removeItem('depo_onbellek');
   modalKapat();
   girisEkrani(sessiz ? 'Oturum sona erdi, tekrar giriş yapın.' : '');
 }
 
-function git(sekme) {
+function git(sekme, veri) {
   D.sekme = sekme;
   document.querySelectorAll('#alt button').forEach((b) => b.classList.toggle('aktif', b.dataset.sekme === sekme));
   window.scrollTo(0, 0);
-  ({ malzemeler: malzemelerEkrani, konumlar: konumlarEkrani, odunc: oduncEkrani, sepet: sepetEkrani,
-    menu: menuEkrani, kullanicilar: kullanicilarEkrani, takimlar: takimlarEkrani, etiket: etiketEkrani }[sekme] || malzemelerEkrani)();
+  ({ malzemeler: malzemelerEkrani, dolaplar: dolapEkrani, konumlar: konumlarEkrani, odunc: oduncEkrani, sepet: sepetEkrani,
+    menu: menuEkrani, kullanicilar: kullanicilarEkrani, takimlar: takimlarEkrani, etiket: etiketEkrani }[sekme] || malzemelerEkrani)(veri);
 }
 
 // ------------------------------------------------------------------ malzemeler
@@ -227,11 +277,37 @@ function filtrele() {
   }).sort((a, b) => String(a.ad).localeCompare(String(b.ad), 'tr'));
 }
 
+const azMi = (m) => m.min !== '' && m.min !== undefined && m.min !== null && m.miktar < m.min;
+const pasifMi = (m) => m.durum === 'Hurda' || m.durum === 'Kayıp';
+
+function gorunumDugmeleri(sonra) {
+  const b = (g, yazi) => `<button class="${D.gorunum === g ? 'aktif' : ''}" onclick="gorunumAyarla('${g}');${sonra}">${yazi}</button>`;
+  return `<div class="gorunum" role="group" aria-label="Görünüm">${b('liste', '☰ Liste')}${b('foto', '🖼️ Fotoğraf')}</div>`;
+}
+function gorunumAyarla(g) { D.gorunum = g; localStorage.setItem('depo_gorunum', g); }
+
+/** Malzeme listesini seçili görünümde (liste / fotoğraflı) çizer. */
+function malzemelerHtml(liste, limit, dahaCagri) {
+  const parca = liste.slice(0, limit);
+  return (D.gorunum === 'foto' ? `<div class="izgara">${parca.map(fotoKarti).join('')}</div>` : parca.map(malzemeKarti).join('')) +
+    (liste.length > limit ? `<button class="btn ikincil tam" onclick="${dahaCagri}">Daha fazla göster (${liste.length - limit})</button>` : '');
+}
+
+function fotoKarti(m) {
+  return `<div class="fkart${azMi(m) ? ' az' : ''}${pasifMi(m) ? ' pasif' : ''}" onclick="malzemeDetay('${esc(m.kod)}')">
+    <div class="fk-resim">${m.foto ? `<img src="${esc(fotoUrl(m.foto, 400))}" alt="" loading="lazy" decoding="async">` : '<span>📦</span>'}
+      <span class="fk-stok">${esc(m.miktar)} ${esc(m.birim || '')}</span>
+      ${m.oduncte ? `<span class="fk-odunc">${esc(m.oduncte)} ödünçte</span>` : ''}</div>
+    <div class="fk-ad">${esc(m.ad)}</div>
+    <div class="soluk fk-alt">${esc(m.kod)} · 📍 ${esc(m.konum || '—')}</div>
+  </div>`;
+}
+
 function malzemeKarti(m) {
-  const az = m.min !== '' && m.min !== undefined && m.miktar < m.min;
-  const pasif = m.durum === 'Hurda' || m.durum === 'Kayıp';
+  const az = azMi(m);
+  const pasif = pasifMi(m);
   return `<div class="kart mlz${az ? ' az' : ''}${pasif ? ' pasif' : ''}" onclick="malzemeDetay('${esc(m.kod)}')">
-    ${m.foto ? `<img class="foto" src="${esc(m.foto)}" alt="" loading="lazy">` : '<div class="foto-yok">📦</div>'}
+    ${m.foto ? `<img class="foto" src="${esc(fotoUrl(m.foto, 160))}" alt="" loading="lazy" decoding="async">` : '<div class="foto-yok">📦</div>'}
     <div class="esnek" style="min-width:0">
       <div class="ad">${esc(m.ad)}</div>
       <div class="soluk">${esc(m.kod)} · ${esc(adi(m.alt))}</div>
@@ -249,8 +325,8 @@ function listeCiz() {
     el.innerHTML = `<div class="bos">${D.malzemeler.length ? 'Aramaya uyan malzeme yok.' : 'Henüz malzeme girilmemiş.'}</div>`;
     return;
   }
-  el.innerHTML = `<p class="soluk">${s.length} malzeme</p>` + s.slice(0, D.limit).map(malzemeKarti).join('') +
-    (s.length > D.limit ? '<button class="btn ikincil tam" onclick="D.limit+=60;listeCiz()">Daha fazla göster</button>' : '');
+  el.innerHTML = `<div class="satir liste-ust"><span class="soluk esnek">${s.length} malzeme</span>${gorunumDugmeleri('listeCiz()')}</div>` +
+    malzemelerHtml(s, D.limit, 'D.limit+=60;listeCiz()');
 }
 
 function malzemeDetay(kod) {
@@ -287,6 +363,8 @@ function malzemeDetay(kod) {
         </label>
         <button class="btn ikincil" onclick="gecmisGoster('${esc(m.kod)}')">🕘 Geçmiş</button>
         <button class="btn ikincil" onclick="modalKapat();etiketAc('malzeme',['${esc(m.kod)}'])">🏷️ Etiket</button>
+        ${m.konum ? `<button class="btn ikincil" onclick="modalKapat();dolapAc('${esc(m.konum)}')">🗄️ Dolapta göster</button>` : ''}
+        <button class="btn kirmizi" onclick="malzemeSil('${esc(m.kod)}')">🗑️ Sil</button>
       </div>
       <label>Stok girişi / çıkışı (ör. 10 ya da -3)</label>
       <div class="satir">
@@ -316,9 +394,26 @@ async function stokDegistir(kod) {
   const j = await dene(() => api('stokDegistir', { kod, degisim, aciklama: $('#dAciklama').value }));
   if (!j) return;
   malzeme(kod).miktar = j.miktar;
+  onbellekKaydet();
   bildir('Stok güncellendi: ' + j.miktar);
   malzemeDetay(kod);
-  if (D.sekme === 'malzemeler') listeCiz();
+  ekraniTazele();
+}
+
+async function malzemeSil(kod) {
+  const m = malzeme(kod);
+  if (!m) return;
+  if (!confirm(`"${m.ad}" (${kod}) silinsin mi?\n\nDepoda ${m.miktar} ${m.birim || ''} görünüyor. Silinen satırın bir kopyası ` +
+    'E-Tablodaki Hareketler sayfasına yazılır; uygulamadan geri alınamaz.')) return;
+  const j = await dene(() => api('malzemeSil', { kod }));
+  if (!j) return;
+  D.malzemeler = D.malzemeler.filter((x) => x.kod !== kod);
+  D.sepet = D.sepet.filter((x) => x.kod !== kod);
+  sepetKaydet();
+  onbellekKaydet();
+  modalKapat();
+  bildir('Silindi: ' + kod);
+  ekraniTazele();
 }
 
 async function gecmisGoster(kod) {
@@ -347,9 +442,10 @@ async function fotoSec(input, kod) {
     const veri = await fotoKucult(dosya, D.bas.ayarlar.fotoPiksel || 1280);
     const j = await api('fotoYukle', { kod, veri });
     malzeme(kod).foto = j.foto;
+    onbellekKaydet();
     bildir('Fotoğraf kaydedildi');
     malzemeDetay(kod);
-    if (D.sekme === 'malzemeler') listeCiz();
+    ekraniTazele();
   } catch (e) { bildir(e.message, true); }
 }
 
@@ -397,11 +493,19 @@ async function malzemeKaydet(e, kod) {
   f.querySelector('button').disabled = true;
   const j = await dene(() => api('malzemeKaydet', veri));
   if (!j) { f.querySelector('button').disabled = false; return; }
-  await dene(async () => { D.malzemeler = (await api('malzemeler')).malzemeler; });
+  if (j.malzeme) {
+    // Sunucu kaydedilen satırı döndürür: tüm listeyi yeniden çekmeye gerek yok
+    const eski = malzeme(j.kod);
+    j.malzeme.oduncte = eski ? eski.oduncte : 0;
+    if (eski) Object.assign(eski, j.malzeme); else D.malzemeler.push(j.malzeme);
+    onbellekKaydet();
+  } else {
+    await dene(async () => { D.malzemeler = (await api('malzemeler')).malzemeler; });
+  }
   bildir((kod ? 'Güncellendi: ' : 'Eklendi: ') + j.kod);
   if (devam) malzemeFormu('', { ana: veri.ana, alt: veri.alt, tur: veri.tur, birim: veri.birim, konum: veri.konum, proje: veri.proje });
   else if (kod) malzemeDetay(kod); else modalKapat();
-  if (D.sekme === 'malzemeler') listeCiz();
+  ekraniTazele();
 }
 
 // ------------------------------------------------------------------ sepet
@@ -437,19 +541,21 @@ function sepetEkrani() {
 
 async function talepGonder(btn) {
   btn.disabled = true;
-  const j = await dene(() => api('talepOlustur', { kalemler: D.sepet, takim: $('#sTakim').value, not: $('#sNot').value }));
+  const j = await dene(() => api('talepOlustur',
+    { kalemler: D.sepet, takim: $('#sTakim').value, not: $('#sNot').value, kapsam: 'benim' }, true));
   btn.disabled = false;
   if (!j) return;
   D.sepet = [];
   sepetKaydet();
-  await dene(yukle);
   bildir(j.dogrudan ? 'Kaydedildi. İade tarihini Ödünç sekmesinde görebilirsiniz.' : 'Talep gönderildi: ' + j.talepNo);
   D.oduncSekme = 'benim';
-  git('odunc');
+  D.oduncOnbellek = {};
+  git('odunc', j.oduncler);
 }
 
 // ------------------------------------------------------------------ ödünç
-async function oduncEkrani() {
+/** hazir: yazma işleminin yanıtında gelen güncel liste (varsa sunucuya tekrar sorulmaz). */
+async function oduncEkrani(hazir) {
   const y = yetki();
   const sekmeler = [['benim', 'Bende / taleplerim']];
   if (y.onayVerir) sekmeler.push(['bekleyen', 'Onay bekleyen' + (D.bas.bekleyenTalep ? ` (${D.bas.bekleyenTalep})` : '')], ['aktif', 'Dışarıdakiler']);
@@ -458,9 +564,18 @@ async function oduncEkrani() {
   $('#icerik').innerHTML = `<h2>Ödünç</h2>
     <div class="sekmeler">${sekmeler.map((s) => `<button class="${s[0] === D.oduncSekme ? 'aktif' : ''}" onclick="D.oduncSekme='${s[0]}';oduncEkrani()">${esc(s[1])}</button>`).join('')}</div>
     <div id="oduncListe"><div class="bos">Yükleniyor…</div></div>`;
-  const j = await dene(() => api('oduncler', { kapsam: D.oduncSekme }));
-  if (!j || !$('#oduncListe')) return;
-  let liste = j.oduncler;
+  const kapsam = D.oduncSekme;
+  if (Array.isArray(hazir)) { D.oduncOnbellek[kapsam] = hazir; oduncCiz(hazir); return; }
+  if (D.oduncOnbellek[kapsam]) oduncCiz(D.oduncOnbellek[kapsam]); // önce son bilinen liste, sonra güncel
+  const j = await dene(() => api('oduncler', { kapsam }));
+  if (!j || D.sekme !== 'odunc' || D.oduncSekme !== kapsam) return;
+  D.oduncOnbellek[kapsam] = j.oduncler;
+  oduncCiz(j.oduncler);
+}
+
+function oduncCiz(gelen) {
+  if (!$('#oduncListe')) return;
+  let liste = gelen;
   if (D.oduncSekme === 'benim') {
     // önce açık olanlar
     const acik = (x) => x.durum === 'Talep' || x.durum === 'Teslim edildi';
@@ -525,11 +640,11 @@ async function karar(nolarMetni, k) {
   const nolar = nolarMetni.split(',');
   let not = '';
   if (k === 'red') { not = prompt('Reddetme nedeni (isteğe bağlı):', ''); if (not === null) return; }
-  const j = await dene(() => api('talepKarar', { nolar, karar: k, not }));
+  const j = await dene(() => api('talepKarar', { nolar, karar: k, not, kapsam: D.oduncSekme }, true));
   if (!j) return;
   bildir(k === 'onay' ? 'Onaylandı, stoktan düşüldü' : 'Reddedildi');
-  await dene(yukle);
-  oduncEkrani();
+  D.oduncOnbellek = {};
+  oduncEkrani(j.oduncler);
 }
 
 function iadeFormu(no) {
@@ -542,33 +657,55 @@ function iadeFormu(no) {
 }
 
 async function iadeEt(no) {
-  const j = await dene(() => api('iadeEt', { nolar: [no], iadeDurumu: $('#iDurum').value, not: $('#iNot').value }));
+  const j = await dene(() => api('iadeEt',
+    { nolar: [no], iadeDurumu: $('#iDurum').value, not: $('#iNot').value, kapsam: D.oduncSekme }, true));
   if (!j) return;
   modalKapat();
   bildir('İade alındı');
-  await dene(yukle);
-  oduncEkrani();
+  D.oduncOnbellek = {};
+  oduncEkrani(j.oduncler);
 }
 
 async function talepIptal(no) {
   if (!confirm('Talep iptal edilsin mi?')) return;
-  const j = await dene(() => api('talepIptal', { nolar: [no] }));
+  const j = await dene(() => api('talepIptal', { nolar: [no], kapsam: D.oduncSekme }, true));
   if (!j) return;
   bildir('İptal edildi');
-  await dene(yukle);
-  oduncEkrani();
+  D.oduncOnbellek = {};
+  oduncEkrani(j.oduncler);
 }
 
 // ------------------------------------------------------------------ konumlar
+const konumBul = (tam) => (D.bas.konumlar || []).find((k) => k.tam === tam);
+function konumCocuklari(ust) {
+  return D.bas.konumlar.filter((k) => String(k.ust || '') === String(ust || ''))
+    .sort((a, b) => (Number(a.sira) || 0) - (Number(b.sira) || 0) || String(a.kisa).localeCompare(String(b.kisa), 'tr', { numeric: true }));
+}
+/** Bir konumun altında kaç kat daha konum var (kutu = 0, raf = 1, kapak = 2, dolap = 3 …). */
+function altDerinlik(tam) {
+  const c = konumCocuklari(tam);
+  return c.length ? 1 + Math.max(...c.map((x) => altDerinlik(x.tam))) : 0;
+}
+/** Her konum için: alt konumlarıyla birlikte malzeme sayısı, yalnız kendisindeki sayı ve içindeki ilk fotoğraf. */
+function konumSayaci() {
+  const toplam = {}, dogrudan = {}, foto = {};
+  D.malzemeler.forEach((m) => {
+    if (!m.konum) return;
+    dogrudan[m.konum] = (dogrudan[m.konum] || 0) + 1;
+    const p = String(m.konum).split('-');
+    for (let i = 1; i <= p.length; i++) {
+      const t = p.slice(0, i).join('-');
+      toplam[t] = (toplam[t] || 0) + 1;
+      if (m.foto && !foto[t]) foto[t] = m.foto;
+    }
+  });
+  return { toplam, dogrudan, foto };
+}
+
 function konumlarEkrani() {
   const y = yetki();
-  const tum = D.bas.konumlar;
-  const sayac = {};
-  D.malzemeler.forEach((m) => {
-    tum.forEach((k) => { if (m.konum === k.tam || String(m.konum).startsWith(k.tam + '-')) sayac[k.tam] = (sayac[k.tam] || 0) + 1; });
-  });
-  const cocuklar = (ust) => tum.filter((k) => String(k.ust || '') === ust)
-    .sort((a, b) => (Number(a.sira) || 0) - (Number(b.sira) || 0) || String(a.kisa).localeCompare(String(b.kisa), 'tr'));
+  const sayac = konumSayaci().toplam;
+  const cocuklar = konumCocuklari;
   const ciz = (ust) => {
     const c = cocuklar(ust);
     if (!c.length) return '';
@@ -576,6 +713,7 @@ function konumlarEkrani() {
       <div class="dugum">
         <div class="esnek"><b>${esc(k.ad || k.kisa)}</b> <span class="etiket gri">${esc(k.tur)}</span>${k.sayim ? ' <span class="etiket yesil">sayıldı</span>' : ''}<br>
           <code>${esc(k.tam)}</code> · <span class="soluk">${sayac[k.tam] || 0} malzeme</span></div>
+        <button class="btn ikincil kucuk" onclick="dolapAc('${esc(k.tam)}')" title="Dolap panelinde aç">🗄️</button>
         <button class="btn ikincil kucuk" onclick="konumMalzemeleri('${esc(k.tam)}')">Malzemeler</button>
         ${y.ogretmen ? `<button class="btn ikincil kucuk" onclick="konumFormu('','${esc(k.tam)}')">+ Alt</button>
           <button class="btn ikincil kucuk" onclick="konumFormu('${esc(k.id)}')">✏️</button>
@@ -586,6 +724,187 @@ function konumlarEkrani() {
     ${y.ogretmen ? '<button class="btn kucuk" onclick="konumFormu(\'\',\'\')">+ Yeni oda</button>' : ''}</div>
     <div class="kart">${ciz('') || '<div class="bos">Konum yok.</div>'}</div>
     <p class="soluk">Kodlar üst konumlardan otomatik oluşur. Bir konumun kısa kodunu veya yerini değiştirince altındaki konumlar ve içindeki malzemeler de güncellenir.</p>`;
+}
+
+// ------------------------------------------------------------------ dolaplar (görsel panel)
+// Oda › dolap › kapak › raf › kutu. Görünüm konum türünden değil ağacın derinliğinden seçilir; böylece
+// kapaksız dolap, kutusuz raf gibi farklı düzenler de çizilir.
+function dolapAc(tam, kutu) {
+  D.dp = { yol: tam || '', kutu: kutu || '' };
+  D.dpLimit = 60;
+  git('dolaplar');
+}
+function dolapGit(tam, kutu) {
+  if (D.sekme !== 'dolaplar') return dolapAc(tam, kutu);
+  D.dp = { yol: tam || '', kutu: kutu || '' };
+  D.dpLimit = 60;
+  dolapEkrani();
+  if (kutu) dpPaneleKaydir(); else window.scrollTo(0, 0);
+}
+function dpSec(tam) {
+  D.dp.kutu = D.dp.kutu === tam ? '' : tam;
+  D.dpLimit = 60;
+  dolapEkrani();
+  if (D.dp.kutu) dpPaneleKaydir();
+}
+function dpPaneleKaydir() {
+  const p = $('#dpIcerik');
+  if (p) p.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+const kAdi = (k) => k.ad || k.kisa;
+
+/** Konum türüne göre çizim biçimi; tür bilinmiyorsa alt ağacın derinliğine bakılır. */
+function gorunumTuru(n) {
+  if (!n.ust || n.tur === 'Oda') return 'oda';
+  if (n.tur === 'Dolap') return 'dolap';
+  if (n.tur === 'Kapak') return 'kapak';
+  if (n.tur === 'Raf') return 'raf';
+  if (n.tur === 'Kutu') return konumCocuklari(n.tam).length ? 'raf' : 'yaprak';
+  const d = altDerinlik(n.tam);
+  return d >= 3 ? 'dolap' : d === 2 ? 'kapak' : d === 1 ? 'raf' : 'yaprak';
+}
+/** Dolabın sütunları: kapakları varsa kapaklar, yoksa dolabın kendisi (raflar doğrudan dolapta). */
+function dolapSutunlari(d) {
+  if (d.tur === 'Kapak') return [d];
+  const c = konumCocuklari(d.tam);
+  const yon = (x) => ({ SOL: 0, ORTA: 1, SAG: 2, 'SAĞ': 2 }[String(x.kisa).toUpperCase()] ?? 1);
+  const kapaklar = c.filter((x) => x.tur === 'Kapak')
+    .sort((a, b) => (Number(a.sira) || 0) - (Number(b.sira) || 0) || yon(a) - yon(b));
+  return kapaklar.length ? kapaklar : [d];
+}
+
+function dolapEkrani() {
+  const S = konumSayaci();
+  let n = D.dp.yol ? konumBul(D.dp.yol) : null;
+  if (D.dp.yol && !n) D.dp = { yol: '', kutu: '' };
+  // Kutu açılınca bulunduğu raf gösterilir ve kutu seçili olur
+  if (n && n.ust && gorunumTuru(n) === 'yaprak') {
+    D.dp = { yol: n.ust, kutu: n.tam };
+    n = konumBul(n.ust);
+  }
+  if (D.dp.kutu && !konumBul(D.dp.kutu.replace(/^=/, ''))) D.dp.kutu = '';
+
+  // Ekmek kırıntısı: Tümü › O1 › D1 › SOL › R2
+  let ekmek = `<button class="${n ? '' : 'son'}" onclick="dolapGit('')">🏠 Tümü</button>`;
+  if (n) {
+    const p = String(n.tam).split('-');
+    p.forEach((_, i) => {
+      const k = konumBul(p.slice(0, i + 1).join('-'));
+      if (!k) return;
+      ekmek += `<span>›</span><button class="${i === p.length - 1 ? 'son' : ''}" onclick="dolapGit('${esc(k.tam)}')">${esc(kAdi(k))}</button>`;
+    });
+  }
+
+  const tur = n ? gorunumTuru(n) : 'oda';
+  let govde;
+  if (tur === 'oda') govde = odaGorunumu(n ? [n] : konumCocuklari(''), S);
+  else if (tur === 'dolap' || tur === 'kapak') govde = dolapGorunumu(n, S);
+  else if (tur === 'raf') govde = rafGorunumu(n, S);
+  else govde = icerikPaneli(n.tam, S);
+  const panel = tur !== 'oda' && tur !== 'yaprak' && D.dp.kutu ? icerikPaneli(D.dp.kutu, S) : '';
+  const y = yetki();
+
+  $('#icerik').innerHTML = `<div class="satir"><h2 class="esnek">Dolaplar</h2>
+      <button class="btn ikincil kucuk" onclick="qrOkut()" title="QR okut">📷 QR</button>
+      ${y.ogretmen && n ? `<button class="btn ikincil kucuk" title="Buradaki konumların etiketleri"
+        onclick="etiketAc('konum',D.bas.konumlar.filter(x=>x.tam==='${esc(n.tam)}'||String(x.tam).startsWith('${esc(n.tam)}-')).map(x=>x.id))">🏷️</button>` : ''}
+      ${y.ogretmen && n ? `<button class="btn ikincil kucuk" onclick="konumFormu('${esc(n.id)}')" title="Bu konumu düzenle">✏️</button>
+        <button class="btn ikincil kucuk" onclick="konumFormu('','${esc(n.tam)}')">+ Alt konum</button>` : ''}
+    </div>
+    <nav class="ekmek">${ekmek}</nav>
+    ${govde}${panel}`;
+}
+
+function odaGorunumu(odalar, S) {
+  if (!odalar.length) return '<div class="kart bos">Henüz konum yok. Konumlar sekmesinden oda ve dolap ekleyin.</div>';
+  return odalar.map((o) => {
+    const dolaplar = konumCocuklari(o.tam);
+    return `<section class="oda">
+      <div class="satir oda-ust"><h3 class="esnek">🚪 ${esc(kAdi(o))} <span class="soluk">${esc(o.tam)}</span></h3>
+        <span class="soluk">${S.toplam[o.tam] || 0} malzeme</span></div>
+      <div class="dolap-izgara">${dolaplar.map((d) => dolapMini(d, S)).join('') || '<p class="soluk">Bu odada dolap yok.</p>'}</div>
+      ${S.dogrudan[o.tam] ? `<button class="btn ikincil kucuk" onclick="konumMalzemeleri('${esc(o.tam)}')">Odada dolap dışında ${S.dogrudan[o.tam]} malzeme</button>` : ''}
+    </section>`;
+  }).join('');
+}
+
+function dolapMini(d, S) {
+  const sutunlar = dolapSutunlari(d);
+  return `<button class="dolap-mini" onclick="dolapGit('${esc(d.tam)}')">
+    <div class="dm-govde">${sutunlar.map((s) => {
+      const c = konumCocuklari(s.tam).filter((x) => x.tur !== 'Kapak');
+      const kutular = c.filter((x) => x.tur === 'Kutu');
+      return `<div class="dm-kapak">${c.filter((x) => x.tur !== 'Kutu').map(() => '<i></i>').join('')}${
+        kutular.length ? `<span class="dm-kutular">${kutular.slice(0, 8).map(() => '<u></u>').join('')}</span>` : ''}<b class="kulp"></b></div>`;
+    }).join('')}</div>
+    <div class="dm-ad">${esc(kAdi(d))}</div>
+    <div class="soluk">${esc(d.tam)} · ${S.toplam[d.tam] || 0} malzeme</div>
+  </button>`;
+}
+
+/** Dolap (veya kapak) önden: kapaklar sütun, raflar satır, kutular rafın üstünde küçük kutucuklar. */
+function dolapGorunumu(n, S) {
+  const sutunlar = dolapSutunlari(n);
+  return `<div class="dolap-buyuk">${sutunlar.map((s) => {
+    const icindekiler = konumCocuklari(s.tam).filter((x) => x.tur !== 'Kapak');
+    const raflar = icindekiler.filter((x) => x.tur !== 'Kutu');
+    const kutular = icindekiler.filter((x) => x.tur === 'Kutu');   // rafsız, doğrudan kapakta duran kutular
+    return `<div class="kapak">
+      <div class="kapak-ust${s !== n ? ' tikla' : ''}" ${s !== n ? `onclick="dolapGit('${esc(s.tam)}')"` : ''}>${esc(kAdi(s))}<span>${S.toplam[s.tam] || 0}</span></div>
+      ${raflar.map((r) => rafSatiri(r, S)).join('')}
+      ${kutular.length ? `<div class="raf zemin">
+        <div class="raf-kutular">${kutular.map((k) => `<span class="kutu-cip${D.dp.kutu === k.tam ? ' secili' : ''}" title="${esc(kAdi(k))}"
+          onclick="dpSec('${esc(k.tam)}')">${esc(kAdi(k))}<small>${S.toplam[k.tam] || 0}</small></span>`).join('')}</div>
+        <div class="raf-ad">Kutular</div></div>` : ''}
+      ${!raflar.length && !kutular.length ? '<div class="bos-kapak">Boş</div>' : ''}
+      ${S.dogrudan[s.tam] && s !== n ? `<div class="raf acik-satir${D.dp.kutu === '=' + s.tam ? ' secili' : ''}" onclick="dpSec('=${esc(s.tam)}')">
+        <div class="raf-ad">Rafsız duranlar<span>${S.dogrudan[s.tam]}</span></div></div>` : ''}
+    </div>`;
+  }).join('')}</div>
+  ${S.dogrudan[n.tam] ? `<button class="btn ikincil kucuk" onclick="dpSec('=${esc(n.tam)}')">${esc(kAdi(n))} içinde rafa konmamış ${S.dogrudan[n.tam]} malzeme</button>` : ''}
+  <p class="soluk">Bir rafa dokunun; kutulara dokununca içindekiler açılır.</p>`;
+}
+
+function rafSatiri(r, S) {
+  const kutular = konumCocuklari(r.tam);
+  // Kutusu olan raf: rafı aç. Kutusuz raf: içindekileri burada göster.
+  const tik = kutular.length ? `dolapGit('${esc(r.tam)}')` : `dpSec('${esc(r.tam)}')`;
+  return `<div class="raf${D.dp.kutu === r.tam ? ' secili' : ''}" onclick="${tik}">
+    <div class="raf-kutular">${kutular.map((k) => `<span class="kutu-cip" title="${esc(kAdi(k))}"
+      onclick="event.stopPropagation();dolapGit('${esc(r.tam)}','${esc(k.tam)}')">${esc(k.kisa)}<small>${S.toplam[k.tam] || 0}</small></span>`).join('')}
+      ${S.dogrudan[r.tam] && kutular.length ? `<span class="acik-cip">+${S.dogrudan[r.tam]} açıkta</span>` : ''}</div>
+    <div class="raf-ad">${esc(kAdi(r))}<span>${S.toplam[r.tam] || 0}</span></div>
+  </div>`;
+}
+
+/** Raf önden: kutular rafın üstünde dizili; kutuya dokununca içi aşağıda açılır. */
+function rafGorunumu(n, S) {
+  const kutular = konumCocuklari(n.tam);
+  const kart = (deger, ad, alt, sayi, foto, acik) => `<button class="kutu-b${acik ? ' acik' : ''}${D.dp.kutu === deger ? ' secili' : ''}"
+      onclick="dpSec('${esc(deger)}')">
+    <div class="kb-on">${foto ? `<img src="${esc(fotoUrl(foto, 240))}" alt="" loading="lazy" decoding="async">` : `<span>${acik ? '🧰' : '📦'}</span>`}</div>
+    <div class="kb-ad">${esc(ad)}</div><div class="kb-alt">${esc(alt)} · ${sayi} malzeme</div></button>`;
+  const tiles = kutular.map((k) => kart(k.tam, kAdi(k), k.kisa, S.toplam[k.tam] || 0, S.foto[k.tam], false)).join('') +
+    (S.dogrudan[n.tam] ? kart('=' + n.tam, 'Rafta açıkta', 'kutusuz', S.dogrudan[n.tam], null, true) : '');
+  return `<div class="raf-sahne"><div class="kutu-izgara">${tiles || '<p class="soluk">Bu rafta kutu yok.</p>'}</div><div class="raf-tahta"></div></div>`;
+}
+
+/** Bir kutunun/rafın içindekiler. "=TAM" yalnız o konumda doğrudan duranlar demek. */
+function icerikPaneli(sec, S) {
+  const dogrudan = sec.charAt(0) === '=';
+  const tam = dogrudan ? sec.slice(1) : sec;
+  const k = konumBul(tam);
+  const liste = D.malzemeler.filter((m) => (dogrudan ? m.konum === tam : (m.konum === tam || String(m.konum).startsWith(tam + '-'))))
+    .sort((a, b) => String(a.ad).localeCompare(String(b.ad), 'tr'));
+  return `<div id="dpIcerik" class="kart icerik-panel">
+    <div class="satir" style="margin-bottom:10px">
+      <div class="esnek"><b>${dogrudan ? '🧰 ' : '📦 '}${esc(k ? kAdi(k) : tam)}${dogrudan ? ' — açıkta duranlar' : ''}</b>
+        <div class="soluk">${esc(tam)} · ${liste.length} malzeme</div></div>
+      ${gorunumDugmeleri('dolapEkrani()')}
+      ${yetki().ogretmen ? `<button class="btn kucuk" onclick="malzemeFormu('',{konum:'${esc(tam)}'})">+ Ekle</button>` : ''}
+    </div>
+    ${liste.length ? malzemelerHtml(liste, D.dpLimit, 'D.dpLimit+=60;dolapEkrani()') : '<div class="bos">Burada malzeme yok.</div>'}
+  </div>`;
 }
 
 function konumMalzemeleri(tam) {
@@ -617,13 +936,14 @@ function konumFormu(id, ust) {
 async function konumKaydet(e, id) {
   e.preventDefault();
   const f = e.target;
-  const j = await dene(() => api('konumKaydet', { id, ust: f.ust.value, tur: f.tur.value, kisa: f.kisa.value, ad: f.ad.value, sira: f.sira.value }));
+  // tazele: konum kodu değişince malzemelerin konumları da değişir; güncel veri aynı yanıtta gelir
+  const j = await dene(() => api('konumKaydet',
+    { id, ust: f.ust.value, tur: f.tur.value, kisa: f.kisa.value, ad: f.ad.value, sira: f.sira.value }, true));
   if (!j) return;
-  D.bas.konumlar = j.konumlar;
-  await dene(async () => { D.malzemeler = (await api('malzemeler')).malzemeler; });
+  if (!j.tazele) D.bas.konumlar = j.konumlar;
   modalKapat();
   bildir('Konum kaydedildi');
-  konumlarEkrani();
+  ekraniTazele();
 }
 
 async function konumSil(id) {
@@ -631,9 +951,11 @@ async function konumSil(id) {
   const j = await dene(() => api('konumSil', { id }));
   if (!j) return;
   D.bas.konumlar = j.konumlar;
+  onbellekKaydet();
   modalKapat();
   bildir('Konum silindi');
-  konumlarEkrani();
+  if (D.sekme === 'dolaplar' && !konumBul(D.dp.yol)) D.dp = { yol: '', kutu: '' };
+  ekraniTazele();
 }
 
 // ------------------------------------------------------------------ menü, hesap
@@ -660,7 +982,7 @@ function menuEkrani() {
       <label>Yeni şifre (en az 4 karakter)</label><input name="yeni" type="password" autocomplete="new-password" minlength="4" required>
       <p></p><button class="btn">Değiştir</button>
     </form>
-    <div class="satir"><button class="btn ikincil" onclick="dene(yukle).then(()=>bildir('Veriler yenilendi'))">↻ Verileri yenile</button>
+    <div class="satir"><button class="btn ikincil" onclick="D.oduncOnbellek={};dene(yukle).then((ok)=>ok&&bildir('Veriler yenilendi'))">↻ Verileri yenile</button>
       <button class="btn kirmizi" onclick="cikis()">Çıkış yap</button></div>`;
 }
 
@@ -799,7 +1121,7 @@ function hashIsle() {
     if (malzeme(m)) malzemeDetay(m); else bildir('Malzeme bulunamadı: ' + m, true);
   } else {
     const kn = D.bas.konumlar.find((x) => x.id === k || x.tam === k);
-    if (kn) { konumMalzemeleri(kn.tam); bildir('📍 ' + kn.tam + (kn.ad ? ' — ' + kn.ad : '')); } else bildir('Konum bulunamadı: ' + k, true);
+    if (kn) { dolapAc(kn.tam); bildir('📍 ' + kn.tam + (kn.ad ? ' — ' + kn.ad : '')); } else bildir('Konum bulunamadı: ' + k, true);
   }
   return true;
 }
