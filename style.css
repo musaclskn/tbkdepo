@@ -230,6 +230,11 @@ label.kutu input { width: auto; }
 .kutu-b.acik .kb-on { background: #F6EBDD; }
 .icerik-panel { border-top: 4px solid var(--lacivert); scroll-margin-top: 64px; }
 
+/* Ödünç verilecek kişi seçimi */
+.kisi-sec { display: block; width: 100%; text-align: left; border: 1px solid var(--cizgi); background: #fff; border-radius: 10px; padding: 9px 12px; margin-top: 6px; cursor: pointer; font: inherit; color: inherit; }
+.kisi-sec:hover { border-color: var(--lacivert); background: #F3F5FA; }
+.secili-kisi { background: #E3F4DA; border-radius: 10px; padding: 8px 10px; }
+
 /* Etiket yazdırma (yalnızca baskıda görünür) */
 #yazdir { display: none; }
 @media print {

@@ -353,7 +353,8 @@ function malzemeDetay(kod) {
       <div class="satir">
         <input id="dAdet" type="number" min="1" max="${esc(m.miktar)}" value="${sepette ? sepette.adet : 1}" style="width:100px">
         <button class="btn yesil esnek" onclick="sepeteEkle('${esc(m.kod)}')">${sepette ? 'Sepeti güncelle' : 'Sepete ekle'}</button>
-      </div>` : `<p class="etiket gri">${m.miktar > 0 ? 'Bu malzeme verilemez (' + esc(m.durum) + ')' : 'Depoda kalmadı'}</p>`}
+      </div>
+      ${y.onayVerir ? `<button class="btn tam" style="margin-top:8px" onclick="oduncVerHizli('${esc(m.kod)}')">🤝 Bir öğrenciye ödünç ver</button>` : ''}` : `<p class="etiket gri">${m.miktar > 0 ? 'Bu malzeme verilemez (' + esc(m.durum) + ')' : 'Depoda kalmadı'}</p>`}
     ${y.ogretmen ? `
       <h3>Öğretmen işlemleri</h3>
       <div class="satir">
@@ -527,28 +528,79 @@ function sepetEkrani() {
       </div>`;
     }).join('')}
     <div class="kart">
-      <label>Kimin adına?</label>
-      <select id="sTakim">${secenekler(takimlar.map((t) => ({ v: t.kod, t: 'Takım: ' + t.ad })), '', 'Kendi adıma')}</select>
+      ${y.onayVerir ? `
+        <label>Malzemeyi kim alıyor?</label>
+        <div id="aliciAlan"></div>` : ''}
+      <label>Takım (isteğe bağlı)</label>
+      <select id="sTakim">${secenekler(takimlar.map((t) => ({ v: t.kod, t: 'Takım: ' + t.ad })), D.sepetTakim || '', 'Takımsız')}</select>
       <label>Not (isteğe bağlı)</label>
       <input id="sNot" placeholder="ör. TEKNOCAR motor testi için">
-      <p class="soluk">${y.onaysiz
-        ? 'Onay gerekmeden kaydedilir; malzemeyi dolaptan alabilirsiniz.'
-        : 'Talebiniz onaya gider. Onaylanınca malzemeyi teslim alabilirsiniz.'}
-        Varsayılan iade süresi ${esc(D.bas.ayarlar.oduncGun)} gün (hafta sonu pazartesiye kayar). Sarf malzemeler iade edilmez.</p>
-      <button class="btn yesil tam" onclick="talepGonder(this)">${y.onaysiz ? 'Teslim aldım, kaydet' : 'Onaya gönder'}</button>
+      <p class="soluk" id="sAciklama"></p>
+      <button class="btn yesil tam" id="sGonder" onclick="talepGonder(this)"></button>
     </div>`;
+  aliciCiz();
+}
+
+/** Başkası adına verme: öğretmen, yönetici ve 1. seviye öğrenci için kişi seçimi. D.alici = seçilen kullanıcı adı. */
+function aliciCiz() {
+  const y = yetki();
+  const kisi = D.alici && (D.bas.kisiler || []).find((u) => u.kadi === D.alici);
+  if (D.alici && !kisi) D.alici = '';
+  const el = $('#aliciAlan');
+  if (el) {
+    el.innerHTML = kisi
+      ? `<div class="satir secili-kisi"><span class="esnek">👤 <b>${esc(kisi.ad || kisi.kadi)}</b>
+          <span class="soluk">${esc(kisi.kadi)}${kisi.sinif ? ' · ' + esc(kisi.sinif) : ''}</span></span>
+          <button class="btn ikincil kucuk" onclick="D.alici='';aliciCiz()">Değiştir</button></div>`
+      : `<div class="satir"><button class="btn ikincil kucuk" disabled>👤 Kendim</button>
+          <input id="aliciAra" class="esnek" type="search" placeholder="ya da öğrenci adı / sınıf yazın…" autocomplete="off"></div>
+          <div id="aliciSonuc"></div>`;
+    const ara = $('#aliciAra');
+    if (ara) ara.oninput = () => aliciAra(ara.value);
+  }
+  const adina = !!kisi;
+  $('#sAciklama').textContent = (adina
+    ? `Talep oluşturulmadan doğrudan ${kisi.ad || kisi.kadi} adına ödünç verilir; iade ondan beklenir.`
+    : y.onaysiz ? 'Onay gerekmeden kaydedilir; malzemeyi dolaptan alabilirsiniz.'
+      : 'Talebiniz onaya gider. Onaylanınca malzemeyi teslim alabilirsiniz.') +
+    ` Varsayılan iade süresi ${D.bas.ayarlar.oduncGun} gün (hafta sonu pazartesiye kayar). Sarf malzemeler iade edilmez.`;
+  $('#sGonder').textContent = adina ? `🤝 ${kisi.ad || kisi.kadi} adına ödünç ver` : y.onaysiz ? 'Teslim aldım, kaydet' : 'Onaya gönder';
+}
+
+function aliciAra(q) {
+  const el = $('#aliciSonuc');
+  const kel = norm(q).split(/\s+/).filter(Boolean);
+  if (!el) return;
+  if (!kel.length) { el.innerHTML = ''; return; }
+  const ben = D.bas.kullanici.kadi;
+  const s = (D.bas.kisiler || []).filter((u) => u.kadi !== ben && kel.every((k) => norm([u.ad, u.kadi, u.sinif].join(' ')).includes(k)))
+    .sort((a, b) => String(a.ad).localeCompare(String(b.ad), 'tr')).slice(0, 8);
+  el.innerHTML = s.length ? s.map((u) => `<button class="kisi-sec" onclick="D.alici='${esc(u.kadi)}';aliciCiz()">
+      <b>${esc(u.ad || u.kadi)}</b> <span class="soluk">${esc(u.kadi)}${u.sinif ? ' · ' + esc(u.sinif) : ''}${u.rol !== 'Öğrenci' ? ' · ' + esc(u.rol) : ''}</span></button>`).join('')
+    : '<p class="soluk">Kimse bulunamadı.</p>';
+}
+
+/** Malzeme kartından: sepete ekleyip kişi seçimine geç. */
+function oduncVerHizli(kod) {
+  sepeteEkle(kod);
+  if (!D.sepet.find((x) => x.kod === kod)) return;
+  git('sepet');
+  setTimeout(() => $('#aliciAra') && $('#aliciAra').focus(), 50);
 }
 
 async function talepGonder(btn) {
   btn.disabled = true;
+  const alici = D.alici || '';
+  const kapsam = alici ? 'aktif' : 'benim';
   const j = await dene(() => api('talepOlustur',
-    { kalemler: D.sepet, takim: $('#sTakim').value, not: $('#sNot').value, kapsam: 'benim' }, true));
+    { kalemler: D.sepet, takim: $('#sTakim').value, not: $('#sNot').value, alici, kapsam }, true));
   btn.disabled = false;
   if (!j) return;
   D.sepet = [];
+  D.alici = '';
   sepetKaydet();
-  bildir(j.dogrudan ? 'Kaydedildi. İade tarihini Ödünç sekmesinde görebilirsiniz.' : 'Talep gönderildi: ' + j.talepNo);
-  D.oduncSekme = 'benim';
+  bildir(j.adina ? 'Ödünç verildi: ' + j.alan : j.dogrudan ? 'Kaydedildi. İade tarihini Ödünç sekmesinde görebilirsiniz.' : 'Talep gönderildi: ' + j.talepNo);
+  D.oduncSekme = kapsam;
   D.oduncOnbellek = {};
   git('odunc', j.oduncler);
 }
@@ -717,6 +769,7 @@ function konumlarEkrani() {
         <button class="btn ikincil kucuk" onclick="konumMalzemeleri('${esc(k.tam)}')">Malzemeler</button>
         ${y.ogretmen ? `<button class="btn ikincil kucuk" onclick="konumFormu('','${esc(k.tam)}')">+ Alt</button>
           <button class="btn ikincil kucuk" onclick="konumFormu('${esc(k.id)}')">✏️</button>
+          <button class="btn ikincil kucuk" title="Konumu sil" onclick="konumSil('${esc(k.id)}')">🗑️</button>
           <button class="btn ikincil kucuk" title="Bu konum ve altındakilerin etiketleri" onclick="etiketAc('konum',D.bas.konumlar.filter(x=>x.tam==='${esc(k.tam)}'||String(x.tam).startsWith('${esc(k.tam)}-')).map(x=>x.id))">🏷️</button>` : ''}
       </div>${ciz(k.tam)}</li>`).join('')}</ul>`;
   };
@@ -809,6 +862,7 @@ function dolapEkrani() {
       ${y.ogretmen && n ? `<button class="btn ikincil kucuk" title="Buradaki konumların etiketleri"
         onclick="etiketAc('konum',D.bas.konumlar.filter(x=>x.tam==='${esc(n.tam)}'||String(x.tam).startsWith('${esc(n.tam)}-')).map(x=>x.id))">🏷️</button>` : ''}
       ${y.ogretmen && n ? `<button class="btn ikincil kucuk" onclick="konumFormu('${esc(n.id)}')" title="Bu konumu düzenle">✏️</button>
+        <button class="btn ikincil kucuk" onclick="konumSil('${esc(n.id)}')" title="Bu konumu sil">🗑️</button>
         <button class="btn ikincil kucuk" onclick="konumFormu('','${esc(n.tam)}')">+ Alt konum</button>` : ''}
     </div>
     <nav class="ekmek">${ekmek}</nav>
@@ -930,7 +984,7 @@ function konumFormu(id, ust) {
       <label>Sıra</label><input name="sira" type="number" value="${esc(k.sira)}">
       <p></p><button class="btn tam">Kaydet</button>
     </form>
-    ${id && yetki().yonetici ? `<p></p><button class="btn kirmizi tam" onclick="konumSil('${esc(id)}')">Konumu sil</button>` : ''}`);
+    ${id && yetki().ogretmen ? `<p></p><button class="btn kirmizi tam" onclick="konumSil('${esc(id)}')">🗑️ Konumu sil</button>` : ''}`);
 }
 
 async function konumKaydet(e, id) {
@@ -946,15 +1000,32 @@ async function konumKaydet(e, id) {
   ekraniTazele();
 }
 
+/** Konumu (varsa kapak/raf/kutu gibi alt konumlarıyla) siler; içinde malzeme varsa silmez, malzemeleri gösterir. */
 async function konumSil(id) {
-  if (!confirm('Konum silinsin mi?')) return;
-  const j = await dene(() => api('konumSil', { id }));
+  const k = D.bas.konumlar.find((x) => x.id === id);
+  if (!k) return;
+  const altta = (tam) => tam === k.tam || String(tam).startsWith(k.tam + '-');
+  const altlar = D.bas.konumlar.filter((x) => x !== k && altta(x.tam));
+  const dolu = D.malzemeler.filter((m) => altta(m.konum));
+  if (dolu.length) {
+    modal('Konum silinemez', `<p><b>${esc(k.tam)}</b> — ${esc(kAdi(k))} ${altlar.length ? 've alt konumlarında' : 'içinde'}
+      <b>${dolu.length} malzeme</b> var. Önce bu malzemeleri başka bir konuma taşıyın (malzemeyi düzenle › Konum) ya da silin.</p>
+      <button class="btn tam" onclick="modalKapat();konumMalzemeleri('${esc(k.tam)}')">Bu malzemeleri göster</button>`);
+    return;
+  }
+  const mesaj = `"${kAdi(k)}" (${k.tam}) silinsin mi?` + (altlar.length
+    ? `\n\nAltındaki ${altlar.length} konum da silinecek:\n` + altlar.slice(0, 12).map((x) => '• ' + x.tam + ' — ' + kAdi(x)).join('\n') +
+      (altlar.length > 12 ? '\n…' : '')
+    : '');
+  if (!confirm(mesaj)) return;
+  const j = await dene(() => api('konumSil', { id, altlarla: true }));
   if (!j) return;
   D.bas.konumlar = j.konumlar;
   onbellekKaydet();
   modalKapat();
-  bildir('Konum silindi');
-  if (D.sekme === 'dolaplar' && !konumBul(D.dp.yol)) D.dp = { yol: '', kutu: '' };
+  bildir(altlar.length ? `Konum ve ${altlar.length} alt konumu silindi` : 'Konum silindi');
+  if (D.sekme === 'dolaplar' && D.dp.yol && altta(D.dp.yol)) D.dp = { yol: k.ust || '', kutu: '' };
+  if (D.dp.kutu && altta(D.dp.kutu.replace(/^=/, ''))) D.dp.kutu = '';
   ekraniTazele();
 }
 
